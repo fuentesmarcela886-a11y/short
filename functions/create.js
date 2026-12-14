@@ -4,6 +4,22 @@
 
 // Path: functions/create.js
 
+// Use an exact match after the compact lookup. Never fall back on a quota error.
+const lookupSql = `SELECT slug AS existSlug FROM (
+  SELECT l.id,l.slug FROM fo_url_bins_v1 b
+  CROSS JOIN json_each('[' || b.ids || ']') j
+  CROSS JOIN links l
+  WHERE b.k=(coalesce(unicode(substr(?1,-14,1)),0)*2767+coalesce(unicode(substr(?1,-10,1)),0)*769+coalesce(unicode(substr(?1,-18,1)),0)*251+coalesce(unicode(substr(?1,-8,1)),0)*79+coalesce(unicode(substr(?1,-4,1)),0)*17+coalesce(unicode(substr(?1,-1,1)),0)*11+length(?1))%8191 AND l.id=j.value AND l.url=?1
+  UNION ALL
+  SELECT id,slug FROM fo_url_recent_v1 WHERE url=?1
+) ORDER BY id LIMIT 1`;
+async function findSlug(db, url) {
+    const ready = await db.prepare("SELECT 1 AS ready FROM sqlite_schema WHERE type='view' AND name='fo_url_recent_v1'").first();
+    // Existing deployments can serve requests throughout the atomic index build.
+    const sql = ready ? lookupSql : "SELECT slug AS existSlug FROM links WHERE url=?1 ORDER BY id LIMIT 1";
+    return db.prepare(sql).bind(url).first();
+}
+
 function generateRandomString(length) {
     const characters = '1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
     let result = '';
@@ -98,7 +114,7 @@ export async function onRequest(context) {
         }
 
         // 目标 url 已存在
-        const existSlug = await env.DB.prepare(`SELECT slug as existSlug FROM links where url = '${url}'`).first()
+        const existSlug = slug ? null : await findSlug(env.DB, url);
 
         // url 存在且没有自定义 slug
         if (existSlug && !slug) {
